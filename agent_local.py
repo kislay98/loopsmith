@@ -33,18 +33,16 @@ SYSTEM = (
 # ---------------------------------------------------------------- tools
 
 
-def tool(name, description, **params):
-    """Build an OpenAI-style function definition. All params are required strings."""
+def tool(name, description, flags=None, **params):
+    """Build an OpenAI-style function definition. params are required strings; flags are optional booleans."""
+    properties = {k: {"type": "string", "description": v} for k, v in params.items()}
+    properties |= {k: {"type": "boolean", "description": v} for k, v in (flags or {}).items()}
     return {
         "type": "function",
         "function": {
             "name": name,
             "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": {k: {"type": "string", "description": v} for k, v in params.items()},
-                "required": list(params),
-            },
+            "parameters": {"type": "object", "properties": properties, "required": list(params)},
         },
     }
 
@@ -52,8 +50,10 @@ def tool(name, description, **params):
 TOOLS = [
     tool("read_file", "Read a text file and return its contents.", path="Relative file path"),
     tool("write_file", "Create or overwrite a text file.", path="Relative file path", content="Full file content"),
-    tool("edit_file", "Change part of an existing file by replacing exact text. old_text must appear exactly "
-         "once, so include enough surrounding lines to make it unique. Prefer this to write_file for small changes.",
+    tool("edit_file", "Change an existing file by replacing exact text. old_text must appear exactly once "
+         "(include enough surrounding lines to make it unique) unless replace_all is true. Prefer this to "
+         "write_file or shell scripts for changing files.",
+         flags={"replace_all": "Replace every occurrence of old_text, e.g. to rename something. Default false."},
          path="Relative file path", old_text="Exact text to replace, including whitespace", new_text="Replacement text"),
     tool("run_bash", "Run a shell command in the current directory. Returns stdout, stderr and exit code.",
          command="The shell command"),
@@ -72,17 +72,21 @@ def write_file(path: str, content: str) -> str:
     return f"Wrote {len(content)} chars to {path}"
 
 
-def edit_file(path: str, old_text: str, new_text: str) -> str:
+def edit_file(path: str, old_text: str, new_text: str, replace_all=False) -> str:
+    if not old_text:
+        raise ValueError("old_text is empty. Give the exact text to replace.")
     with open(path) as f:
         text = f.read()
     count = text.count(old_text)
     if count == 0:
         raise ValueError(f"old_text not found in {path}. Read the file and copy the text exactly.")
-    if count > 1:  # refuse rather than guess which one was meant
-        raise ValueError(f"old_text appears {count} times in {path}. Include more surrounding lines.")
+    # Models sometimes send "false" as a string, which is truthy, so only true or "true" counts.
+    if count > 1 and replace_all not in (True, "true"):  # refuse rather than guess which one was meant
+        raise ValueError(f"old_text appears {count} times in {path}. "
+                         "Include more surrounding lines, or set replace_all to change every one.")
     with open(path, "w") as f:
         f.write(text.replace(old_text, new_text))
-    return f"Edited {path}"
+    return f"Edited {path}: replaced {count}"
 
 
 def run_bash(command: str) -> str:
