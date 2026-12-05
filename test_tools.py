@@ -1,4 +1,4 @@
-"""Checks edit_file through execute(), so we see exactly what the model gets back.
+"""Checks the file tools through execute(), so we see exactly what the model gets back.
 
     python3 -m pytest test_tools.py
 """
@@ -6,26 +6,53 @@
 import json
 from types import SimpleNamespace as NS
 
+import pytest
+
 import agent_local
 
 
-def edit(path, old, new, **flags):
-    args = json.dumps({"path": str(path), "old_text": old, "new_text": new, **flags})
-    return agent_local.execute(NS(id="c1", function=NS(name="edit_file", arguments=args)))["content"]
+def run(name, **args):
+    call = NS(id="c1", function=NS(name=name, arguments=json.dumps(args)))
+    return agent_local.execute(call)["content"]
+
+
+@pytest.fixture(autouse=True)
+def quiet(monkeypatch):
+    monkeypatch.setattr(agent_local, "print", lambda *_: None, raising=False)
 
 
 def test_edit_file(tmp_path, monkeypatch):
-    monkeypatch.setattr(agent_local, "print", lambda *_: None, raising=False)
+    monkeypatch.chdir(tmp_path)
     f = tmp_path / "a.py"
     f.write_text("x = 1\ny = 1\n")
 
-    assert edit(f, "x = 1", "x = 2") == f"Edited {f}: replaced 1"
+    assert run("edit_file", path="a.py", old_text="x = 1", new_text="x = 2") == "Edited a.py: replaced 1"
     assert f.read_text() == "x = 2\ny = 1\n"
-    assert "not found" in edit(f, "z = 1", "z = 2")
-    assert "empty" in edit(f, "", "z")
-    assert "appears 2 times" in edit(f, "= ", "=")
-    assert "appears 2 times" in edit(f, "= ", "=", replace_all="false")  # string "false" is not true
+    assert "not found" in run("edit_file", path="a.py", old_text="z = 1", new_text="z = 2")
+    assert "empty" in run("edit_file", path="a.py", old_text="", new_text="z")
+    assert "appears 2 times" in run("edit_file", path="a.py", old_text="= ", new_text="=")
+    # the string "false" is not true
+    assert "appears 2 times" in run("edit_file", path="a.py", old_text="= ", new_text="=", replace_all="false")
     assert f.read_text() == "x = 2\ny = 1\n"  # failed edits change nothing
 
-    assert edit(f, "= ", "=", replace_all=True) == f"Edited {f}: replaced 2"
+    assert run("edit_file", path="a.py", old_text="= ", new_text="=", replace_all=True) == "Edited a.py: replaced 2"
     assert f.read_text() == "x =2\ny =1\n"
+
+
+def test_writes_stay_inside_working_dir_reads_do_not(tmp_path, monkeypatch):
+    other = tmp_path / "other.txt"
+    other.write_text("key")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / "link").symlink_to(other)
+    monkeypatch.chdir(work)
+
+    for path in ["../other.txt", str(other), "link"]:  # .., absolute, symlink out
+        assert run("read_file", path=path) == "key"  # reads may go anywhere
+        assert "outside the working directory" in run("write_file", path=path, content="x")
+        assert "outside the working directory" in run("edit_file", path=path, old_text="key", new_text="x")
+    assert "outside" in run("write_file", path="../new.txt", content="x")
+    assert other.read_text() == "key" and not (tmp_path / "new.txt").exists()
+
+    assert run("write_file", path="sub/ok.txt", content="hi") == "Wrote 2 chars to sub/ok.txt"
+    assert run("read_file", path="sub/ok.txt") == "hi"

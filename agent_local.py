@@ -60,14 +60,26 @@ TOOLS = [
 ]
 
 
+def inside(path: str) -> str:
+    """Resolve path and refuse anything outside the working directory.
+    Writes and edits don't ask for approval, so this is their guardrail (run_bash has the y/N prompt instead)."""
+    root = os.path.realpath(os.getcwd())
+    full = os.path.realpath(path)  # follows .. and symlinks, so neither can escape
+    if os.path.commonpath([root, full]) != root:
+        raise PermissionError(f"{path} is outside the working directory {root}. Only files inside it can be changed.")
+    return full
+
+
 def read_file(path: str) -> str:
+    # Deliberately unrestricted: reads can go anywhere, without asking. Whatever is read is sent to the model.
     with open(path) as f:
         return f.read()
 
 
 def write_file(path: str, content: str) -> str:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w") as f:
+    full = inside(path)
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    with open(full, "w") as f:
         f.write(content)
     return f"Wrote {len(content)} chars to {path}"
 
@@ -75,7 +87,8 @@ def write_file(path: str, content: str) -> str:
 def edit_file(path: str, old_text: str, new_text: str, replace_all=False) -> str:
     if not old_text:
         raise ValueError("old_text is empty. Give the exact text to replace.")
-    with open(path) as f:
+    full = inside(path)
+    with open(full) as f:
         text = f.read()
     count = text.count(old_text)
     if count == 0:
@@ -84,7 +97,7 @@ def edit_file(path: str, old_text: str, new_text: str, replace_all=False) -> str
     if count > 1 and replace_all not in (True, "true"):  # refuse rather than guess which one was meant
         raise ValueError(f"old_text appears {count} times in {path}. "
                          "Include more surrounding lines, or set replace_all to change every one.")
-    with open(path, "w") as f:
+    with open(full, "w") as f:
         f.write(text.replace(old_text, new_text))
     return f"Edited {path}: replaced {count}"
 
