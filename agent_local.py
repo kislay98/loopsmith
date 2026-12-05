@@ -25,6 +25,7 @@ COMPACT_AT = 20_000  # chars of conversation; above this, old tool output gets t
 KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
 MAX_STEPS = 25  # model calls per task; then the loop stops and hands back to you
 MAX_TOKENS = 200_000  # input + output tokens per task, same idea
+SUMMARIZE_AT = 60_000  # chars of earlier tasks, after trimming; above this they become a summary
 
 client = None  # created in main() once the env is checked
 
@@ -161,6 +162,43 @@ def compact(messages: list) -> None:
         print(f"  [compacted: trimmed {trimmed:,} chars of old tool output]")
 
 
+SUMMARY_PROMPT = (
+    "Summarise the conversation below so the work can continue without it. Keep what the user asked for, "
+    "what was done (files created or changed, with paths), decisions and why, errors that still matter, "
+    "and anything unfinished. Be brief and factual.\n\n"
+)
+
+
+def summarize(messages: list) -> int:
+    """Replace the earlier tasks with a short model-written summary; returns the tokens it used.
+    Rare by design: the earlier tasks only change when you send a message, so this runs at most
+    once per message, only when they are still big after trimming, and the summary is small."""
+    last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    old = messages[1:last_user]  # [0] is the system prompt; the current task stays as it is
+    if len(json.dumps(old)) < SUMMARIZE_AT:
+        return 0
+    transcript = "\n\n".join(
+        f"{m['role']}: {m.get('content') or ''}"
+        + "".join(f"\n  → {c['function']['name']}({c['function']['arguments']})" for c in m.get("tool_calls", []))
+        for m in old
+    )
+    # Sent as plain text with no tools: the summariser can't call tools, and no request/result pair gets split.
+    response = client.chat.completions.create(
+        model=MODEL, messages=[{"role": "user", "content": SUMMARY_PROMPT + transcript}])
+    print_usage(response)
+    summary = response.choices[0].message.content
+    if summary and summary.strip():  # an empty reply would lose the history, so keep it instead
+        messages[1:last_user] = [{"role": "user", "content": f"Summary of the earlier conversation:\n{summary}"}]
+        print(f"  [summarised {len(old)} earlier messages into {len(summary):,} chars]")
+    return used(response)
+
+
+def used(response) -> int:
+    """Input + output tokens of one call, for the budget."""
+    u = getattr(response, "usage", None)
+    return (u.prompt_tokens + u.completion_tokens) if u else 0
+
+
 def run_turn(messages: list) -> None:
     steps = tokens = 0  # the budget resets with every message you send
     while True:
@@ -169,10 +207,10 @@ def run_turn(messages: list) -> None:
             print(f'\n  [budget reached: {steps} calls, {tokens:,} tokens. Say "continue" to keep going.]')
             return
         compact(messages)
+        tokens += summarize(messages)  # usually 0: it only calls the model when earlier tasks are big
         response = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
         steps += 1
-        usage = getattr(response, "usage", None)
-        tokens += (usage.prompt_tokens + usage.completion_tokens) if usage else 0
+        tokens += used(response)
         print_usage(response)
         msg = response.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))

@@ -115,3 +115,35 @@ def test_budget_stops_a_looping_model(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_local, "MAX_TOKENS", 200)
     agent_local.run_turn([{"role": "user", "content": "go"}])
     assert len(calls) == 2 and "2 calls, 220 tokens" in printed[-1]  # 110 + 110 crosses 200
+
+
+def test_summarize_replaces_earlier_tasks_once(monkeypatch):
+    sent, reply = [], {"text": "SUMMARY"}
+
+    def create(messages, **_):
+        sent.append(messages)
+        return NS(choices=[NS(message=NS(content=reply["text"]))], usage=None)
+
+    monkeypatch.setattr(agent_local, "client", NS(chat=NS(completions=NS(create=create))))
+    monkeypatch.setattr(agent_local, "SUMMARIZE_AT", 1000)
+    call = {"id": "a", "type": "function", "function": {"name": "write_file", "arguments": "x" * 2000}}
+    history = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "task 1"},
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "a", "content": "ok"},
+        {"role": "user", "content": "task 2"},
+    ]
+
+    reply["text"] = ""  # an empty summary must not wipe the history
+    msgs = [dict(m) for m in history]
+    agent_local.summarize(msgs)
+    assert msgs == history
+
+    reply["text"] = "SUMMARY"
+    agent_local.summarize(msgs)
+    assert [m["content"] for m in msgs] == ["s", "Summary of the earlier conversation:\nSUMMARY", "task 2"]
+    assert "write_file" in sent[-1][0]["content"]  # the transcript included the tool call
+
+    agent_local.summarize(msgs)  # earlier history is small now: no further call
+    assert len(sent) == 2
