@@ -225,7 +225,7 @@ def main() -> None:
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)  # port 0: any free port
     url = f"http://127.0.0.1:{server.server_port}/?t={TOKEN}"
-    print(f"agent web UI ({agent_local.MODEL}) at {url}\nCtrl-C to stop.")
+    print(f"agent web UI ({agent_local.MODEL}), writing only in {os.getcwd()}, at {url}\nCtrl-C to stop.")
     webbrowser.open(url)
     try:
         server.serve_forever()

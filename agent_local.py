@@ -243,7 +243,7 @@ def main() -> None:
     client = OpenAI(base_url=BASE_URL, api_key=api_key)
 
     messages: list = [{"role": "system", "content": SYSTEM}]
-    print(f"agent ready ({MODEL} @ {BASE_URL}). Ctrl-C to quit.")
+    print(f"agent ready ({MODEL} @ {BASE_URL}), writing only in {os.getcwd()}. Ctrl-C to quit.")
     while True:
         try:
             user = input("\nyou: ").strip()
