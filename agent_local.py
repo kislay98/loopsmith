@@ -21,11 +21,13 @@ from openai import OpenAI
 BASE_URL = os.environ.get("AGENT_BASE_URL", "https://ollama.com/v1")
 MODEL = os.environ.get("AGENT_MODEL", "")
 MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context window
-COMPACT_AT = 20_000  # chars of conversation; above this, old tool output gets trimmed
+# chars of conversation; above this, old tool output gets trimmed. High on purpose: cached input is
+# ~50x cheaper than uncached, and each trim breaks the cache, so small trims cost more than they save.
+COMPACT_AT = 100_000
 KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
 MAX_STEPS = 25  # model calls per task; then the loop stops and hands back to you
 MAX_TOKENS = 200_000  # input + output tokens per task, same idea
-SUMMARIZE_AT = 60_000  # chars of earlier tasks, after trimming; above this they become a summary
+SUMMARIZE_AT = 150_000  # chars of earlier tasks, after trimming; above this they become a summary
 
 client = None  # created in main() once the env is checked
 

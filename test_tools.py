@@ -59,7 +59,8 @@ def test_writes_stay_inside_working_dir_reads_do_not(tmp_path, monkeypatch):
     assert run("read_file", path="sub/ok.txt") == "hi"
 
 
-def test_compact_trims_old_big_tool_output():
+def test_compact_trims_old_big_tool_output(monkeypatch):
+    monkeypatch.setattr(agent_local, "COMPACT_AT", 20_000)  # the test sets its own limit
     big = "1\n" * 15_000  # 30,000 chars, like the seq dump
     msgs = [
         {"role": "system", "content": "s"},
