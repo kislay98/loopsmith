@@ -1,0 +1,149 @@
+"""
+A minimal coding agent, from scratch, for any OpenAI-compatible endpoint.
+Default: Ollama Cloud (https://ollama.com/v1).
+
+    pip install openai
+    set -a; source .env; set +a      # AGENT_API_KEY, AGENT_MODEL (see .env.example)
+    python agent_local.py
+
+The whole idea: send the conversation + tool list to the model.
+If it asks for a tool, run it, append the result, call the model again.
+Repeat until it answers in plain text.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+from openai import OpenAI
+
+BASE_URL = os.environ.get("AGENT_BASE_URL", "https://ollama.com/v1")
+MODEL = os.environ.get("AGENT_MODEL", "")
+MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context window
+
+client = None  # created in main() once the env is checked
+
+SYSTEM = (
+    "You are a coding agent working in the user's current directory. "
+    "Use the tools to read, write and run things. Prefer reading before editing. "
+    "When the task is done, reply with a short summary."
+)
+
+# ---------------------------------------------------------------- tools
+
+
+def tool(name, description, **params):
+    """Build an OpenAI-style function definition. All params are required strings."""
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {
+                "type": "object",
+                "properties": {k: {"type": "string", "description": v} for k, v in params.items()},
+                "required": list(params),
+            },
+        },
+    }
+
+
+TOOLS = [
+    tool("read_file", "Read a text file and return its contents.", path="Relative file path"),
+    tool("write_file", "Create or overwrite a text file.", path="Relative file path", content="Full file content"),
+    tool("run_bash", "Run a shell command in the current directory. Returns stdout, stderr and exit code.",
+         command="The shell command"),
+]
+
+
+def read_file(path: str) -> str:
+    with open(path) as f:
+        return f.read()
+
+
+def write_file(path: str, content: str) -> str:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f:
+        f.write(content)
+    return f"Wrote {len(content)} chars to {path}"
+
+
+def run_bash(command: str) -> str:
+    # Human in the loop: the one guardrail you shouldn't skip on day one.
+    if input(f"\n  run `{command}`? [y/N] ").strip().lower() != "y":
+        return "User declined to run this command."
+    p = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
+    return f"exit={p.returncode}\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}"
+
+
+IMPLEMENTATIONS = {"read_file": read_file, "write_file": write_file, "run_bash": run_bash}
+
+
+def execute(call) -> dict:
+    """Run one tool call and package the result as a role=tool message."""
+    name, raw_args = call.function.name, call.function.arguments
+    print(f"  → {name}({raw_args[:120]})")
+    try:
+        # Models sometimes emit broken JSON or invent tools. Report it; don't crash.
+        output = IMPLEMENTATIONS[name](**json.loads(raw_args or "{}"))
+    except Exception as e:
+        output = f"ERROR {type(e).__name__}: {e}"
+    return {"role": "tool", "tool_call_id": call.id, "content": output[:MAX_OUTPUT]}
+
+
+def print_usage(response) -> None:
+    """Token counts per call: watch the input side grow as the conversation does."""
+    u = getattr(response, "usage", None)
+    if not u:
+        return
+    details = getattr(u, "prompt_tokens_details", None)
+    cached = getattr(details, "cached_tokens", None) if details else None
+    cached_txt = f", {cached} cached" if cached else ""
+    print(f"  [{u.prompt_tokens} in{cached_txt} / {u.completion_tokens} out]")
+
+
+# ---------------------------------------------------------------- the loop
+
+
+def run_turn(messages: list) -> None:
+    while True:
+        response = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
+        print_usage(response)
+        msg = response.choices[0].message
+        messages.append(msg.model_dump(exclude_none=True))
+
+        if msg.content and msg.content.strip():
+            print(f"\nagent: {msg.content}")
+
+        # Check for tool calls directly rather than finish_reason:
+        # some servers report "stop" even when the model called a tool.
+        if not msg.tool_calls:
+            return
+
+        for call in msg.tool_calls:
+            messages.append(execute(call))
+
+
+def main() -> None:
+    global client
+    api_key = os.environ.get("AGENT_API_KEY")
+    if not api_key or not MODEL:
+        sys.exit("Set AGENT_API_KEY and AGENT_MODEL first (see .env.example).")
+    client = OpenAI(base_url=BASE_URL, api_key=api_key)
+
+    messages: list = [{"role": "system", "content": SYSTEM}]
+    print(f"agent ready ({MODEL} @ {BASE_URL}). Ctrl-C to quit.")
+    while True:
+        try:
+            user = input("\nyou: ").strip()
+        except (KeyboardInterrupt, EOFError):
+            print()
+            break
+        if user:
+            messages.append({"role": "user", "content": user})
+            run_turn(messages)
+
+
+if __name__ == "__main__":
+    main()

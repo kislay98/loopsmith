@@ -1,0 +1,21 @@
+# secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# agent scratch output
+out/
+
+# macOS
+.DS_Store
+
+# local Claude context (contains work details, keep out of the public repo)
+CLAUDE.md
