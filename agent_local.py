@@ -26,7 +26,9 @@ MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context wind
 COMPACT_AT = 100_000
 KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
 MAX_STEPS = 25  # model calls per task; then the loop stops and hands back to you
-MAX_TOKENS = 200_000  # input + output tokens per task, same idea
+# Full-price tokens per task: uncached input + output. Cached input is left out because it costs
+# 10-50x less; counting it stopped a $0.025 task three times.
+MAX_TOKENS = 200_000
 SUMMARIZE_AT = 150_000  # chars of earlier tasks, after trimming; above this they become a summary
 
 client = None  # created in main() once the env is checked
@@ -210,11 +212,12 @@ def run_turn(messages: list) -> None:
     spent.clear()  # the budget and the task total start fresh with every message you send
     steps = 0
     while True:
-        tokens = spent.get("input", 0) + spent.get("output", 0)  # includes any summary call
+        # Full-price tokens so far, including any summary call.
+        tokens = spent.get("input", 0) - spent.get("cached", 0) + spent.get("output", 0)
         if steps >= MAX_STEPS or tokens >= MAX_TOKENS:
             # Stop before the next call; the conversation is kept, so "continue" picks it up.
             print_total()
-            print(f'\n  [budget reached: {steps} calls, {tokens:,} tokens. Say "continue" to keep going.]')
+            print(f'\n  [budget reached: {steps} calls, {tokens:,} full-price tokens. Say "continue" to keep going.]')
             return
         compact(messages)
         summarize(messages)  # usually does nothing: it only calls the model when earlier tasks are big

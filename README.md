@@ -20,7 +20,7 @@ The model remembers nothing between calls. The conversation list is the agent's 
 | `edit_file` | Replaces exact text that must appear once, or every match with `replace_all`. |
 | Output cap | Cuts each tool result at 10,000 characters. |
 | Compaction | Past 100,000 characters of conversation, old tool output is replaced by a one-line stub. Past 150,000 characters of earlier tasks, those tasks are replaced by a model-written summary. |
-| Budget | Stops a task after 25 model calls or 200,000 tokens. Say "continue" to keep going. |
+| Budget | Stops a task after 25 model calls or 200,000 full-price tokens (uncached input plus output; cached input costs far less, so it doesn't count). Say "continue" to keep going. |
 | Token totals | Each task ends with one line of calls, input tokens (cached) and output tokens. |
 | Browser UI | A local page with the same loop, plus Approve and Decline buttons. It listens on 127.0.0.1 and needs a random token from its URL. |
 
