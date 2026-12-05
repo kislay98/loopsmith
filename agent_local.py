@@ -13,6 +13,7 @@ Repeat until it answers in plain text.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 
@@ -64,7 +65,10 @@ TOOLS = [
          "write_file or shell scripts for changing files.",
          flags={"replace_all": "Replace every occurrence of old_text, e.g. to rename something. Default false."},
          path="Relative file path", old_text="Exact text to replace, including whitespace", new_text="Replacement text"),
-    tool("run_bash", "Run a shell command in the current directory. Returns stdout, stderr and exit code.",
+    tool("run_bash", "Run a shell command in the current directory. Returns stdout, stderr and exit code. "
+         "Reading commands (ls, cat, grep, find, sed -n, git status/diff/log) and running python or pytest "
+         "happen at once, in a sandbox with no network and no writes outside this folder or into .git. "
+         "Anything else (rm, mv, installs, git commit or push, network) waits for the user's approval.",
          command="The shell command"),
 ]
 
@@ -111,11 +115,78 @@ def edit_file(path: str, old_text: str, new_text: str, replace_all=False) -> str
     return f"Edited {path}: replaced {count}"
 
 
+# Commands that run without asking, always inside the sandbox below. Anything else waits for a human.
+READERS = {"ls", "cat", "head", "tail", "wc", "grep", "egrep", "rg", "find", "sed", "sort", "uniq", "cut", "tr",
+           "diff", "file", "stat", "pwd", "echo", "printf", "true", "which", "tree", "du", "cd", "test", "[",
+           "basename", "dirname", "realpath"}
+RUNNERS = {"python", "python3", "pytest", "awk"}  # run code the agent may have written: the sandbox is what makes them safe
+GIT_READS = {"status", "diff", "log", "show", "ls-files", "blame", "rev-parse"}
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"  # macOS; without it nothing runs unasked
+
+
+def segment_ok(words: list) -> bool:
+    """One simple command, e.g. ["git", "diff", "--stat"]: is it a reader or a runner?"""
+    while words and "=" in words[0] and not words[0].startswith("-"):  # VAR=value before the program
+        words = words[1:]
+    if not words:
+        return True
+    program, args = os.path.basename(words[0]), words[1:]
+    if program == "git":
+        return bool(args) and args[0] in GIT_READS
+    if program == "sed" and any(a.startswith("-i") or a == "--in-place" for a in args):
+        return False  # sed -i edits files
+    if program == "find" and {"-delete", "-exec", "-execdir", "-ok", "-okdir"} & set(args):
+        return False
+    return program in READERS or program in RUNNERS
+
+
+def auto_approved(command: str) -> bool:
+    """True when every command in the line, split at ; && || | and the like, is a reader or a runner."""
+    # Backticks and $( ) hide more commands inside; a newline starts a new one, which shlex would miss.
+    if any(s in command for s in ("`", "$(", "<(", ">(", "\n", "\r")):
+        return False
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # unbalanced quotes: let a human look
+        return False
+    words, skip_next = [], False
+    for token in tokens + [";"]:
+        if skip_next:  # the file or fd after a redirect, e.g. 2>&1 or > out.txt
+            skip_next = False
+        elif token and set(token) <= set(";&|()<>"):
+            if "<" in token or ">" in token:
+                skip_next = True  # a redirect: the command goes on after its target
+            else:  # ; && || | & ( ): a new command starts
+                if not segment_ok(words):
+                    return False
+                words = []
+        else:
+            words.append(token)
+    return True
+
+
+def sandboxed(command: str) -> list:
+    """sandbox-exec argv: no network, writes only in the working folder and temp, never into .git."""
+    root = os.path.realpath(os.getcwd()).replace("\\", "\\\\").replace('"', '\\"')
+    profile = (
+        "(version 1)(allow default)(deny network*)(deny file-write*)"
+        f'(allow file-write* (subpath "{root}") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))'
+        f'(deny file-write* (subpath "{root}/.git"))'  # later rules win: git history stays the undo button
+    )
+    return [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command]
+
+
 def run_bash(command: str) -> str:
-    # Human in the loop: the one guardrail you shouldn't skip on day one.
-    if input(f"\n  run `{command}`? [y/N] ").strip().lower() != "y":
+    if auto_approved(command) and os.path.exists(SANDBOX_EXEC):
+        print("  auto-approved, sandboxed")
+        argv = sandboxed(command)
+    elif input(f"\n  run `{command}`? [y/N] ").strip().lower() != "y":  # everything else: a human decides
         return "User declined to run this command."
-    p = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=120)
+    else:
+        argv = ["/bin/sh", "-c", command]
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
     return f"exit={p.returncode}\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}"
 
 

@@ -16,7 +16,7 @@ The model remembers nothing between calls. The conversation list is the agent's 
 
 | Feature | What it does |
 | --- | --- |
-| Tools | `read_file` reads anywhere. `write_file` and `edit_file` only write inside the working folder. `run_bash` asks you to approve each command. |
+| Tools | `read_file` reads anywhere. `write_file` and `edit_file` only write inside the working folder. `run_bash` runs reading commands (`ls`, `cat`, `grep`, `find`, `sed -n`, `git status/diff/log`) and `python`/`pytest` at once, inside a macOS sandbox with no network and no writes outside the working folder or into `.git`. Anything else asks you first. |
 | `edit_file` | Replaces exact text that must appear once, or every match with `replace_all`. |
 | Output cap | Cuts each tool result at 10,000 characters. |
 | Compaction | Past 100,000 characters of conversation, old tool output is replaced by a one-line stub. Past 150,000 characters of earlier tasks, those tasks are replaced by a model-written summary. |
@@ -56,8 +56,8 @@ The agent works in `out/` (gitignored) unless `AGENT_DIR` says otherwise, and th
 
 Two things stay your job:
 
-- **Read before you approve.** Shell commands run with your permissions and are not limited to the working folder.
-- **Reads are not limited.** Whatever `read_file` reads is sent to the model provider.
+- **Read before you approve.** Commands you approve run outside the sandbox, with your permissions.
+- **Reads are not limited.** Whatever `read_file` or a reading command like `cat` reads is sent to the model provider.
 
 ## Tests
 

@@ -5,6 +5,7 @@ compaction, and the per-task budget.
 """
 
 import json
+import os
 from types import SimpleNamespace as NS
 
 import pytest
@@ -157,3 +158,65 @@ def test_summarize_replaces_earlier_tasks_once(monkeypatch):
 
     agent_local.summarize(msgs)  # earlier history is small now: no further call
     assert len(sent) == 2
+
+
+@pytest.mark.parametrize("command", [
+    "ls -la",
+    "grep -n foo *.py | head -20",
+    "python3 -m pytest -q 2>&1 | tail -5",
+    "cd . && git diff --stat && git log --oneline | head -5",
+    "sed -n 1,70p expenses/cli.py",
+    "PYTHONPATH=. python -m pytest",
+    "find . -name '*.py' -not -path './.git/*'",
+    "echo hi > notes.txt",  # a write, but the sandbox keeps it inside the folder
+])
+def test_reads_and_test_runs_are_auto_approved(command):
+    assert agent_local.auto_approved(command)
+
+
+@pytest.mark.parametrize("command", [
+    "rm -rf build",
+    "ls; rm notes.txt",
+    "git push",
+    "git commit -m x",
+    "git -C .. status",
+    "sed -i s/a/b/ f.py",
+    "find . -name '*.pyc' -delete",
+    "find . -exec rm {} +",
+    "echo $(rm x)",
+    "echo `rm x`",
+    "pip install requests",
+    "curl https://example.com",
+    "env rm x",
+    "xargs rm < files.txt",
+    "sudo ls",
+    "./script.sh",
+    "python - <<'EOF'\nprint(1)\nEOF\nrm -rf x",  # a second line is a second command
+    "echo 'unbalanced",
+])
+def test_risky_commands_need_a_human(command):
+    assert not agent_local.auto_approved(command)
+
+
+@pytest.mark.skipif(not os.path.exists(agent_local.SANDBOX_EXEC), reason="needs macOS sandbox-exec")
+def test_auto_approved_commands_run_sandboxed(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    (tmp_path / ".git").mkdir()
+    outside = os.path.expanduser(f"~/.loopsmith-sandbox-test-{os.getpid()}")
+    try:
+        assert "exit=0" in run("run_bash", command="echo ok > inside.txt")
+        assert (tmp_path / "inside.txt").read_text() == "ok\n"
+        assert "exit=0" not in run("run_bash", command="echo no > .git/config")  # git history is protected
+        assert "exit=0" not in run("run_bash", command=f"echo no > {outside}")  # nothing outside the folder
+        assert not os.path.exists(outside)
+    finally:
+        if os.path.exists(outside):
+            os.remove(outside)
+
+
+def test_other_commands_still_ask(monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent_local, "input", lambda prompt: asked.append(prompt) or "n", raising=False)
+    assert run("run_bash", command="rm -rf build") == "User declined to run this command."
+    assert asked and "rm -rf build" in asked[0]

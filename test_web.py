@@ -54,7 +54,8 @@ def test_needs_token_and_local_host():
 
 
 def test_approve_runs_the_command_once():
-    run = NS(id="c1", function=NS(name="run_bash", arguments=json.dumps({"command": "echo hi"})))
+    # sh -c is not on the auto list, so it still needs the Approve click this test is about.
+    run = NS(id="c1", function=NS(name="run_bash", arguments=json.dumps({"command": "sh -c 'echo hi'"})))
     replies = iter([reply(tool_calls=[run]), reply(content="done")])
     agent_local.client = NS(chat=NS(completions=NS(create=lambda **_: next(replies))))
 
