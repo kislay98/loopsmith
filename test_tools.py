@@ -1,4 +1,5 @@
-"""Checks the file tools through execute(), so we see exactly what the model gets back, and compaction.
+"""Checks the file tools through execute() (so we see exactly what the model gets back),
+compaction, and the per-task budget.
 
     python3 -m pytest test_tools.py
 """
@@ -82,3 +83,35 @@ def test_compact_leaves_small_conversations_alone():
     msgs = [{"role": "tool", "tool_call_id": "a", "content": "x" * 1000}, {"role": "user", "content": "hi"}]
     agent_local.compact(msgs)
     assert msgs[0]["content"] == "x" * 1000
+
+
+def looping_client(usage=None):
+    """A fake model that never stops calling a tool."""
+    calls = []
+
+    def create(**_):
+        calls.append(1)
+        call = NS(id="c", function=NS(name="read_file", arguments='{"path": "missing.txt"}'))
+        msg = NS(content=None, tool_calls=[call], model_dump=lambda **_: {"role": "assistant", "content": ""})
+        return NS(choices=[NS(message=msg)], usage=usage)
+
+    return NS(chat=NS(completions=NS(create=create))), calls
+
+
+def test_budget_stops_a_looping_model(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    printed = []
+    monkeypatch.setattr(agent_local, "print", lambda *a: printed.append(" ".join(map(str, a))), raising=False)
+
+    client, calls = looping_client()
+    monkeypatch.setattr(agent_local, "client", client)
+    monkeypatch.setattr(agent_local, "MAX_STEPS", 3)
+    agent_local.run_turn([{"role": "user", "content": "go"}])
+    assert len(calls) == 3 and "budget reached: 3 calls" in printed[-1]
+
+    client, calls = looping_client(NS(prompt_tokens=60, completion_tokens=50, prompt_tokens_details=None))
+    monkeypatch.setattr(agent_local, "client", client)
+    monkeypatch.setattr(agent_local, "MAX_STEPS", 25)
+    monkeypatch.setattr(agent_local, "MAX_TOKENS", 200)
+    agent_local.run_turn([{"role": "user", "content": "go"}])
+    assert len(calls) == 2 and "2 calls, 220 tokens" in printed[-1]  # 110 + 110 crosses 200

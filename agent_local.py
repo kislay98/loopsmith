@@ -23,6 +23,8 @@ MODEL = os.environ.get("AGENT_MODEL", "")
 MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context window
 COMPACT_AT = 20_000  # chars of conversation; above this, old tool output gets trimmed
 KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
+MAX_STEPS = 25  # model calls per task; then the loop stops and hands back to you
+MAX_TOKENS = 200_000  # input + output tokens per task, same idea
 
 client = None  # created in main() once the env is checked
 
@@ -160,9 +162,17 @@ def compact(messages: list) -> None:
 
 
 def run_turn(messages: list) -> None:
+    steps = tokens = 0  # the budget resets with every message you send
     while True:
+        if steps >= MAX_STEPS or tokens >= MAX_TOKENS:
+            # Stop before the next call; the conversation is kept, so "continue" picks it up.
+            print(f'\n  [budget reached: {steps} calls, {tokens:,} tokens. Say "continue" to keep going.]')
+            return
         compact(messages)
         response = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
+        steps += 1
+        usage = getattr(response, "usage", None)
+        tokens += (usage.prompt_tokens + usage.completion_tokens) if usage else 0
         print_usage(response)
         msg = response.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))
