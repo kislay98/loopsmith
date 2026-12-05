@@ -52,6 +52,9 @@ def tool(name, description, **params):
 TOOLS = [
     tool("read_file", "Read a text file and return its contents.", path="Relative file path"),
     tool("write_file", "Create or overwrite a text file.", path="Relative file path", content="Full file content"),
+    tool("edit_file", "Change part of an existing file by replacing exact text. old_text must appear exactly "
+         "once, so include enough surrounding lines to make it unique. Prefer this to write_file for small changes.",
+         path="Relative file path", old_text="Exact text to replace, including whitespace", new_text="Replacement text"),
     tool("run_bash", "Run a shell command in the current directory. Returns stdout, stderr and exit code.",
          command="The shell command"),
 ]
@@ -69,6 +72,19 @@ def write_file(path: str, content: str) -> str:
     return f"Wrote {len(content)} chars to {path}"
 
 
+def edit_file(path: str, old_text: str, new_text: str) -> str:
+    with open(path) as f:
+        text = f.read()
+    count = text.count(old_text)
+    if count == 0:
+        raise ValueError(f"old_text not found in {path}. Read the file and copy the text exactly.")
+    if count > 1:  # refuse rather than guess which one was meant
+        raise ValueError(f"old_text appears {count} times in {path}. Include more surrounding lines.")
+    with open(path, "w") as f:
+        f.write(text.replace(old_text, new_text))
+    return f"Edited {path}"
+
+
 def run_bash(command: str) -> str:
     # Human in the loop: the one guardrail you shouldn't skip on day one.
     if input(f"\n  run `{command}`? [y/N] ").strip().lower() != "y":
@@ -77,7 +93,7 @@ def run_bash(command: str) -> str:
     return f"exit={p.returncode}\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}"
 
 
-IMPLEMENTATIONS = {"read_file": read_file, "write_file": write_file, "run_bash": run_bash}
+IMPLEMENTATIONS = {"read_file": read_file, "write_file": write_file, "edit_file": edit_file, "run_bash": run_bash}
 
 
 def execute(call) -> dict:
