@@ -130,15 +130,27 @@ def execute(call) -> dict:
     return {"role": "tool", "tool_call_id": call.id, "content": output[:MAX_OUTPUT]}
 
 
+spent: dict = {}  # this task's usage: run_turn clears it, print_usage adds every call to it
+
+
 def print_usage(response) -> None:
     """Token counts per call: watch the input side grow as the conversation does."""
     u = getattr(response, "usage", None)
     if not u:
         return
     details = getattr(u, "prompt_tokens_details", None)
-    cached = getattr(details, "cached_tokens", None) if details else None
+    cached = (getattr(details, "cached_tokens", None) if details else None) or 0
+    for key, n in (("calls", 1), ("input", u.prompt_tokens), ("cached", cached), ("output", u.completion_tokens)):
+        spent[key] = spent.get(key, 0) + n
     cached_txt = f", {cached} cached" if cached else ""
     print(f"  [{u.prompt_tokens} in{cached_txt} / {u.completion_tokens} out]")
+
+
+def print_total() -> None:
+    """One line per task with everything it used, for comparing models."""
+    if spent.get("calls"):
+        print(f"  [task total: {spent['calls']} calls, {spent['input']:,} in "
+              f"({spent['cached']:,} cached) / {spent['output']:,} out]")
 
 
 # ---------------------------------------------------------------- the loop
@@ -169,14 +181,14 @@ SUMMARY_PROMPT = (
 )
 
 
-def summarize(messages: list) -> int:
-    """Replace the earlier tasks with a short model-written summary; returns the tokens it used.
+def summarize(messages: list) -> None:
+    """Replace the earlier tasks with a short model-written summary.
     Rare by design: the earlier tasks only change when you send a message, so this runs at most
     once per message, only when they are still big after trimming, and the summary is small."""
     last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     old = messages[1:last_user]  # [0] is the system prompt; the current task stays as it is
     if len(json.dumps(old)) < SUMMARIZE_AT:
-        return 0
+        return
     transcript = "\n\n".join(
         f"{m['role']}: {m.get('content') or ''}"
         + "".join(f"\n  → {c['function']['name']}({c['function']['arguments']})" for c in m.get("tool_calls", []))
@@ -190,27 +202,22 @@ def summarize(messages: list) -> int:
     if summary and summary.strip():  # an empty reply would lose the history, so keep it instead
         messages[1:last_user] = [{"role": "user", "content": f"Summary of the earlier conversation:\n{summary}"}]
         print(f"  [summarised {len(old)} earlier messages into {len(summary):,} chars]")
-    return used(response)
-
-
-def used(response) -> int:
-    """Input + output tokens of one call, for the budget."""
-    u = getattr(response, "usage", None)
-    return (u.prompt_tokens + u.completion_tokens) if u else 0
 
 
 def run_turn(messages: list) -> None:
-    steps = tokens = 0  # the budget resets with every message you send
+    spent.clear()  # the budget and the task total start fresh with every message you send
+    steps = 0
     while True:
+        tokens = spent.get("input", 0) + spent.get("output", 0)  # includes any summary call
         if steps >= MAX_STEPS or tokens >= MAX_TOKENS:
             # Stop before the next call; the conversation is kept, so "continue" picks it up.
+            print_total()
             print(f'\n  [budget reached: {steps} calls, {tokens:,} tokens. Say "continue" to keep going.]')
             return
         compact(messages)
-        tokens += summarize(messages)  # usually 0: it only calls the model when earlier tasks are big
+        summarize(messages)  # usually does nothing: it only calls the model when earlier tasks are big
         response = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
         steps += 1
-        tokens += used(response)
         print_usage(response)
         msg = response.choices[0].message
         messages.append(msg.model_dump(exclude_none=True))
@@ -221,6 +228,7 @@ def run_turn(messages: list) -> None:
         # Check for tool calls directly rather than finish_reason:
         # some servers report "stop" even when the model called a tool.
         if not msg.tool_calls:
+            print_total()
             return
 
         for call in msg.tool_calls:

@@ -115,6 +115,7 @@ def test_budget_stops_a_looping_model(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_local, "MAX_TOKENS", 200)
     agent_local.run_turn([{"role": "user", "content": "go"}])
     assert len(calls) == 2 and "2 calls, 220 tokens" in printed[-1]  # 110 + 110 crosses 200
+    assert "[task total: 2 calls, 120 in (0 cached) / 100 out]" in printed[-2]
 
 
 def test_summarize_replaces_earlier_tasks_once(monkeypatch):
