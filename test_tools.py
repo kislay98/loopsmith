@@ -1,4 +1,4 @@
-"""Checks the file tools through execute(), so we see exactly what the model gets back.
+"""Checks the file tools through execute(), so we see exactly what the model gets back, and compaction.
 
     python3 -m pytest test_tools.py
 """
@@ -56,3 +56,29 @@ def test_writes_stay_inside_working_dir_reads_do_not(tmp_path, monkeypatch):
 
     assert run("write_file", path="sub/ok.txt", content="hi") == "Wrote 2 chars to sub/ok.txt"
     assert run("read_file", path="sub/ok.txt") == "hi"
+
+
+def test_compact_trims_old_big_tool_output():
+    big = "1\n" * 15_000  # 30,000 chars, like the seq dump
+    msgs = [
+        {"role": "system", "content": "s"},
+        {"role": "user", "content": "task 1"},
+        {"role": "tool", "tool_call_id": "a", "content": big},  # finished task: trimmed
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "task 2"},
+        {"role": "tool", "tool_call_id": "b", "content": big},  # current task, recent: kept
+        {"role": "tool", "tool_call_id": "c", "content": "small"},
+    ]
+    agent_local.compact(msgs)
+    assert msgs[2]["content"].startswith("[trimmed: 30,000 chars")
+    assert msgs[5]["content"] == big and msgs[6]["content"] == "small"
+
+    before = json.dumps(msgs)
+    agent_local.compact(msgs)  # nothing new to trim, so nothing changes and the cache still hits
+    assert json.dumps(msgs) == before
+
+
+def test_compact_leaves_small_conversations_alone():
+    msgs = [{"role": "tool", "tool_call_id": "a", "content": "x" * 1000}, {"role": "user", "content": "hi"}]
+    agent_local.compact(msgs)
+    assert msgs[0]["content"] == "x" * 1000

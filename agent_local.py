@@ -21,6 +21,8 @@ from openai import OpenAI
 BASE_URL = os.environ.get("AGENT_BASE_URL", "https://ollama.com/v1")
 MODEL = os.environ.get("AGENT_MODEL", "")
 MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context window
+COMPACT_AT = 20_000  # chars of conversation; above this, old tool output gets trimmed
+KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
 
 client = None  # created in main() once the env is checked
 
@@ -139,8 +141,27 @@ def print_usage(response) -> None:
 # ---------------------------------------------------------------- the loop
 
 
+def compact(messages: list) -> None:
+    """Once the conversation is big, swap old, large tool outputs for a one-line stub.
+    It only edits messages when there is something new to trim: every edit makes the
+    provider's prompt cache miss from that message on, so trimming a little every call costs more."""
+    if len(json.dumps(messages)) < COMPACT_AT:
+        return
+    last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
+    current = [i for i, m in enumerate(messages) if m["role"] == "tool" and i > last_user]
+    keep = set(current[-KEEP_RECENT:])  # the model may still be working from these
+    trimmed = 0
+    for i, m in enumerate(messages):
+        if m["role"] == "tool" and i not in keep and len(m["content"]) > 500:
+            trimmed += len(m["content"])
+            m["content"] = f"[trimmed: {len(m['content']):,} chars of old tool output. Run the tool again if you need it.]"
+    if trimmed:
+        print(f"  [compacted: trimmed {trimmed:,} chars of old tool output]")
+
+
 def run_turn(messages: list) -> None:
     while True:
+        compact(messages)
         response = client.chat.completions.create(model=MODEL, messages=messages, tools=TOOLS)
         print_usage(response)
         msg = response.choices[0].message
