@@ -215,8 +215,60 @@ def test_auto_approved_commands_run_sandboxed(tmp_path, monkeypatch):
             os.remove(outside)
 
 
-def test_other_commands_still_ask(monkeypatch):
-    asked = []
+def gate_client(answer, seen=None):
+    """A fake gatekeeper model that always gives `answer` (or raises it)."""
+    def create(messages, **_):
+        if seen is not None:
+            seen.append(messages[0]["content"])
+        if isinstance(answer, Exception):
+            raise answer
+        return NS(choices=[NS(message=NS(content=answer))], usage=None)
+    return NS(chat=NS(completions=NS(create=create)))
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("SANDBOX\njust temp files", "sandbox"),
+    ("**Redirect**: use edit_file", "redirect"),
+    ("HUMAN\npushes to a shared remote", "human"),
+    ("I think it is fine", "human"),  # unclear: ask
+    ("", "human"),
+    (RuntimeError("down"), "human"),  # the reviewer failed: ask
+])
+def test_gate_verdicts(monkeypatch, answer, expected):
+    monkeypatch.setattr(agent_local, "client", gate_client(answer))
+    assert agent_local.gate("rm -rf build")[0] == expected
+
+
+def test_redirect_is_neither_run_nor_asked(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "client", gate_client("REDIRECT\nuse edit_file instead"))
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    (tmp_path / "f.py").write_text("a")
+    out = run("run_bash", command="sed -i '' s/a/b/ f.py")
+    assert out.startswith("Not run") and "edit_file" in out
+    assert (tmp_path / "f.py").read_text() == "a"
+
+
+needs_sandbox = pytest.mark.skipif(not os.path.exists(agent_local.SANDBOX_EXEC), reason="needs macOS sandbox-exec")
+
+
+@needs_sandbox
+def test_reviewer_sandbox_runs_without_asking(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "client", gate_client("SANDBOX\njust a temp file"))
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    (tmp_path / "junk.tmp").write_text("x")
+    assert "exit=0" in run("run_bash", command="rm junk.tmp")
+    assert not (tmp_path / "junk.tmp").exists()
+
+
+@needs_sandbox
+def test_reviewer_human_asks_with_its_reason(monkeypatch):
+    seen, asked = [], []
+    monkeypatch.setattr(agent_local, "client", gate_client("HUMAN\npushes to a shared remote", seen))
     monkeypatch.setattr(agent_local, "input", lambda prompt: asked.append(prompt) or "n", raising=False)
-    assert run("run_bash", command="rm -rf build") == "User declined to run this command."
-    assert asked and "rm -rf build" in asked[0]
+    monkeypatch.setattr(agent_local, "request", "ship the fix")
+    assert run("run_bash", command="git push") == "User declined to run this command."
+    assert "git push" in asked[0] and "pushes to a shared remote" in asked[0]
+    # The reviewer is told why it exists, what the user asked for, and the command.
+    assert "Why you exist" in seen[0] and "ship the fix" in seen[0] and "git push" in seen[0]

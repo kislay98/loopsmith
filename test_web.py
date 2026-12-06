@@ -54,10 +54,12 @@ def test_needs_token_and_local_host():
 
 
 def test_approve_runs_the_command_once():
-    # sh -c is not on the auto list, so it still needs the Approve click this test is about.
+    # sh -c is not on the auto list, so it goes to the reviewer, which here says a human is needed.
     run = NS(id="c1", function=NS(name="run_bash", arguments=json.dumps({"command": "sh -c 'echo hi'"})))
     replies = iter([reply(tool_calls=[run]), reply(content="done")])
-    agent_local.client = NS(chat=NS(completions=NS(create=lambda **_: next(replies))))
+    reviewer = NS(choices=[NS(message=NS(content="HUMAN\nneeds a person"))], usage=None)
+    # The agent's calls carry tools; the reviewer's call does not.
+    agent_local.client = NS(chat=NS(completions=NS(create=lambda **kw: next(replies) if "tools" in kw else reviewer)))
 
     assert call("/task", {"text": "say hi"}) == 200
     wait_for(lambda: web.state["pending"])
