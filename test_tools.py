@@ -316,3 +316,27 @@ def test_a_single_quoted_heredoc_is_auto_approved(command):
 ])
 def test_other_multiline_commands_are_not(command):
     assert not agent_local.auto_approved(command)
+
+
+def test_search_finds_lines_and_skips_noise(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "cli.py").write_text("import sys\ndef edit_cmd():\n    pass  # TODO: edit\n")
+    (tmp_path / "notes.md").write_text("nothing here\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("def edit in git internals\n")
+    (tmp_path / "image.bin").write_bytes(b"\0def edit\0")
+
+    assert run("search", pattern="def edit", path=".") == "app/cli.py:2: def edit_cmd():"
+    assert run("search", pattern="(?i)todo", path="app/cli.py") == "app/cli.py:3: pass  # TODO: edit"
+    assert run("search", pattern="zzz", path=".") == "no matches"
+    assert "error" in run("search", pattern="def (", path=".").lower()  # bad regex reaches the model
+    assert "does not exist" in run("search", pattern="x", path="missing")
+
+
+def test_search_stops_at_the_match_limit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "MAX_MATCHES", 3)
+    (tmp_path / "many.txt").write_text("hit\n" * 10)
+    lines = run("search", pattern="hit", path=".").splitlines()
+    assert len(lines) == 4 and lines[-1].startswith("[stopped at 3 matches")

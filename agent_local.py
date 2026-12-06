@@ -40,9 +40,9 @@ client = None  # created in main() once the env is checked
 SYSTEM = (
     "You are a coding agent working in the user's current directory. "
     "Use the tools to read, write and run things. Prefer reading before editing. "
-    "Work without needing the user: create and change files with write_file and edit_file, and keep shell "
-    "commands to one line of reading or running tests. A reviewer checks other commands and asks the user only "
-    "when there is no other way; when it suggests another way, take it. "
+    "Work without needing the user: find things with search, create and change files with write_file and "
+    "edit_file, and keep shell commands to one line of reading or running tests. A reviewer checks other "
+    "commands and asks the user only when there is no other way; when it suggests another way, take it. "
     "When the task is done, reply with a short summary."
 )
 
@@ -65,6 +65,10 @@ def tool(name, description, flags=None, **params):
 
 TOOLS = [
     tool("read_file", "Read a text file and return its contents.", path="Relative file path"),
+    tool("search", "Search text files for a regular expression (Python syntax, e.g. 'def edit' or '(?i)todo'). "
+         "Returns path:line: text for each match, skipping .git, caches, binary and very large files. "
+         "Use it instead of grep or find in the shell.",
+         pattern="Regular expression to look for", path="File or folder to search; . for the working folder"),
     tool("write_file", "Create or overwrite a text file.", path="Relative file path", content="Full file content"),
     tool("edit_file", "Change an existing file by replacing exact text. old_text must appear exactly once "
          "(include enough surrounding lines to make it unique) unless replace_all is true. Prefer this to "
@@ -94,6 +98,45 @@ def read_file(path: str) -> str:
     # Deliberately unrestricted: reads can go anywhere, without asking. Whatever is read is sent to the model.
     with open(path) as f:
         return f.read()
+
+
+SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
+MAX_MATCHES = 200
+MAX_FILES = 20_000  # so a search of a huge folder ends instead of walking the whole disk
+
+
+def files_under(path: str):
+    if os.path.isfile(path):
+        yield path
+        return
+    for folder, dirs, names in os.walk(path):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)  # in place: os.walk then skips them
+        for name in sorted(names):
+            yield os.path.join(folder, name)
+
+
+def search(pattern: str, path: str) -> str:
+    """Like grep -rn, in plain Python: no shell, so no sandbox or approval. Reads anywhere, like read_file."""
+    regex = re.compile(pattern)  # a bad pattern raises, and the model sees the error
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} does not exist")
+    hits = []
+    for count, file in enumerate(files_under(path), 1):
+        if count > MAX_FILES:
+            return "\n".join(hits + [f"[stopped after {MAX_FILES:,} files: search a smaller folder]"])
+        try:
+            with open(file, "rb") as f:
+                data = f.read(1_000_001)
+        except OSError:
+            continue
+        if len(data) > 1_000_000 or b"\0" in data[:1024]:  # very large or binary
+            continue
+        for number, line in enumerate(data.decode("utf-8", "replace").splitlines(), 1):
+            if regex.search(line):
+                hits.append(f"{os.path.normpath(file)}:{number}: {line.strip()[:200]}")
+                if len(hits) == MAX_MATCHES:
+                    return "\n".join(hits + [f"[stopped at {MAX_MATCHES} matches: narrow the pattern or the path]"])
+    return "\n".join(hits) or "no matches"
 
 
 def write_file(path: str, content: str) -> str:
@@ -265,7 +308,8 @@ def run_bash(command: str) -> str:
     return f"exit={p.returncode}\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}"
 
 
-IMPLEMENTATIONS = {"read_file": read_file, "write_file": write_file, "edit_file": edit_file, "run_bash": run_bash}
+IMPLEMENTATIONS = {"read_file": read_file, "search": search, "write_file": write_file, "edit_file": edit_file,
+                   "run_bash": run_bash}
 
 
 def execute(call) -> dict:
