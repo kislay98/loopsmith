@@ -16,7 +16,7 @@ The model remembers nothing between calls. The conversation list is the agent's 
 
 | Feature | What it does |
 | --- | --- |
-| Tools | `read_file` reads anywhere. `search` finds a regular expression in text files, like `grep -rn` but in plain Python, so it needs no shell, sandbox or approval. `write_file` and `edit_file` only write inside the working folder. `run_bash` runs reading commands (`ls`, `cat`, `grep`, `find`, `sed -n`, `git status/diff/log`) and `python`/`pytest` at once, inside a macOS sandbox with no network and no writes outside the working folder or into `.git`. Anything else goes to a reviewer: a second model call, told that every needless question trains you to approve without reading. It runs the command in the sandbox, tells the agent a way that needs no approval, or, only when nothing else works, asks you and says why. |
+| Tools | `read_file` reads anywhere. `search` finds a regular expression in text files, like `grep -rn` but in plain Python, so it needs no shell, sandbox or approval. `web_search` and `web_fetch` use Ollama's web API with the same key; `web_fetch` opens only URLs from search results, links on a fetched page, or your own messages, never one the model wrote. `write_file` and `edit_file` only write inside the working folder. `run_bash` runs reading commands (`ls`, `cat`, `grep`, `find`, `sed -n`, `git status/diff/log`) and `python`/`pytest` at once, inside a macOS sandbox with no network and no writes outside the working folder or into `.git`. Anything else goes to a reviewer: a second model call, told that every needless question trains you to approve without reading. It runs the command in the sandbox, tells the agent a way that needs no approval, or, only when nothing else works, asks you and says why. |
 | `edit_file` | Replaces exact text that must appear once, or every match with `replace_all`. |
 | Output cap | Cuts each tool result at 10,000 characters. |
 | Compaction | Past 100,000 characters of conversation, old tool output is replaced by a one-line stub, oldest first, down to half that; the next trim waits until the conversation has grown by another 50,000, because every trim breaks the prompt cache. Past 150,000 characters of earlier tasks, those tasks are replaced by a model-written summary. |
@@ -58,6 +58,7 @@ Two things stay your job:
 
 - **Read before you approve.** Commands you approve run outside the sandbox, with your permissions.
 - **Reads are not limited.** Whatever `read_file` or a reading command like `cat` reads is sent to the model provider.
+- **Web text is untrusted.** Pages can contain instructions aimed at the agent. Results are marked as data, and fetches are limited so the model can't send what it has read to a URL of its choosing, but search queries still go to Ollama's search service.
 
 ## Tests
 
