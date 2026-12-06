@@ -24,9 +24,10 @@ from openai import OpenAI
 BASE_URL = os.environ.get("AGENT_BASE_URL", "https://ollama.com/v1")
 MODEL = os.environ.get("AGENT_MODEL", "")
 MAX_OUTPUT = 10_000  # chars of tool output sent back; protects the context window
-# chars of conversation; above this, old tool output gets trimmed. High on purpose: cached input is
-# ~50x cheaper than uncached, and each trim breaks the cache, so small trims cost more than they save.
-COMPACT_AT = 100_000
+# chars of conversation (~60k tokens of code); above this, old tool output gets trimmed. Trimming is
+# for staying inside the model's context, not for cost: cached input is ~50x cheaper than uncached and
+# each trim breaks the cache, so at 100k a long task trimmed 4 times and paid more than it saved.
+COMPACT_AT = 200_000
 KEEP_RECENT = 3  # the newest tool results of the current task are never trimmed
 # Model calls per task; then the loop stops and hands back to you. MAX_TOKENS guards the cost,
 # so this only has to catch loops: a feature task took 34 calls for $0.015.
@@ -408,7 +409,8 @@ def web_fetch(url: str) -> str:
 
 
 IMPLEMENTATIONS = {"read_file": read_file, "search": search, "write_file": write_file, "edit_file": edit_file,
-                   "run_bash": run_bash, "web_search": web_search, "web_fetch": web_fetch}
+                   "run_bash": run_bash, "web_search": web_search, "web_fetch": web_fetch,
+                   "bash": run_bash}  # not offered, but models call it by habit: same checks, no wasted call
 
 
 def execute(call) -> dict:

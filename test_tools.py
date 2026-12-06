@@ -461,3 +461,13 @@ def test_a_big_file_comes_in_parts_that_add_up(tmp_path, monkeypatch):
         start = int(header.split("start=")[1].rstrip("]")) if "start=" in header else None
     assert "".join(parts) == text and len(parts) > 1
     assert run("read_file", path="big.txt").startswith("[lines 1-")  # no range on a big file: first part + header
+
+
+@needs_sandbox
+def test_a_bash_call_runs_as_run_bash(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    assert "exit=0" in run("bash", command="echo hi")  # same rules: auto-approved and sandboxed
+    monkeypatch.setattr(agent_local, "client", gate_client("HUMAN\nneeds a person"))
+    monkeypatch.setattr(agent_local, "input", lambda *_: "n", raising=False)
+    assert run("bash", command="git push") == "User declined to run this command."  # and still gated
