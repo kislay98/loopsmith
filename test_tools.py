@@ -431,3 +431,33 @@ def test_sandboxed_commands_see_no_secrets_or_keys(tmp_path, monkeypatch):
         assert "sk-test" not in out and "none" in out  # commands never see the agent's key
     finally:
         shutil.rmtree(probe)
+
+
+def test_read_file_in_parts(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "five.txt").write_text("one\ntwo\nthree\nfour\nfive\n")
+
+    assert run("read_file", path="five.txt") == "one\ntwo\nthree\nfour\nfive\n"  # small file: exact
+    assert run("read_file", path="five.txt", start=2, end=3) == "[lines 2-3 of 5; read more with start=4]\ntwo\nthree\n"
+    assert run("read_file", path="five.txt", start=4) == "[lines 4-5 of 5]\nfour\nfive\n"
+    assert "has 5 lines" in run("read_file", path="five.txt", start=9)
+    assert "has 5 lines" in run("read_file", path="five.txt", start=3, end=2)
+    (tmp_path / ".env").write_text("KEY=1\n")
+    assert "can't be read" in run("read_file", path=".env", start=1, end=1)  # a range doesn't get round secrets
+
+
+def test_a_big_file_comes_in_parts_that_add_up(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "MAX_OUTPUT", 400)
+    text = "".join(f"line {n:03}\n" for n in range(1, 101))  # 900 chars, over the cap
+    (tmp_path / "big.txt").write_text(text)
+
+    parts, start = [], 1
+    while start:
+        out = run("read_file", path="big.txt", start=start)
+        header, body = out.split("\n", 1)
+        assert len(out) <= 400  # never cut off by the cap
+        parts.append(body)
+        start = int(header.split("start=")[1].rstrip("]")) if "start=" in header else None
+    assert "".join(parts) == text and len(parts) > 1
+    assert run("read_file", path="big.txt").startswith("[lines 1-")  # no range on a big file: first part + header

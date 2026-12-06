@@ -52,10 +52,12 @@ SYSTEM = (
 # ---------------------------------------------------------------- tools
 
 
-def tool(name, description, flags=None, **params):
-    """Build an OpenAI-style function definition. params are required strings; flags are optional booleans."""
+def tool(name, description, flags=None, numbers=None, **params):
+    """Build an OpenAI-style function definition. params are required strings;
+    flags are optional booleans and numbers optional integers."""
     properties = {k: {"type": "string", "description": v} for k, v in params.items()}
     properties |= {k: {"type": "boolean", "description": v} for k, v in (flags or {}).items()}
+    properties |= {k: {"type": "integer", "description": v} for k, v in (numbers or {}).items()}
     return {
         "type": "function",
         "function": {
@@ -67,7 +69,11 @@ def tool(name, description, flags=None, **params):
 
 
 TOOLS = [
-    tool("read_file", "Read a text file and return its contents.", path="Relative file path"),
+    tool("read_file", "Read a text file. A small file comes back exactly as it is. Give start and end to read "
+         "only those lines, e.g. around a search match; a big file comes back in parts, with a header saying "
+         "which lines you got and where to read on.",
+         numbers={"start": "First line to read, counting from 1", "end": "Last line to read, included"},
+         path="Relative file path"),
     tool("search", "Search text files for a regular expression (Python syntax, e.g. 'def edit' or '(?i)todo'). "
          "Returns path:line: text for each match, skipping .git, caches, binary and very large files. "
          "Use it instead of grep or find in the shell.",
@@ -122,11 +128,26 @@ def secret(path: str) -> bool:
     return (name == ".env" or name.startswith(".env.")) and name != ".env.example"
 
 
-def read_file(path: str) -> str:
+def read_file(path: str, start=None, end=None) -> str:
     if secret(path):
         raise PermissionError(f"{path} may hold keys, tokens or work code, so it can't be read")
     with open(path) as f:
-        return f.read()
+        lines = f.read().splitlines(keepends=True)
+    if start is None and end is None and sum(map(len, lines)) <= MAX_OUTPUT:
+        return "".join(lines)  # a small file whole, byte for byte, so edit_file can quote it
+    first, last = max(int(start or 1), 1), min(int(end or len(lines)), len(lines))
+    if first > last:
+        raise ValueError(f"no lines {first}-{last}: {path} has {len(lines)} lines")
+    picked, size = [], 0
+    for line in lines[first - 1:last]:  # whole lines only, as many as fit under the output cap
+        if picked and size + len(line) > MAX_OUTPUT - 200:  # room for the header
+            break
+        picked.append(line)
+        size += len(line)
+    shown = first + len(picked) - 1
+    more = f"; read more with start={shown + 1}" if shown < len(lines) else ""
+    # Without this header, the cap in execute() would cut a big file off silently.
+    return f"[lines {first}-{shown} of {len(lines)}{more}]\n" + "".join(picked)
 
 
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".pytest_cache", ".mypy_cache"}
