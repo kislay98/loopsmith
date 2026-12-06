@@ -147,8 +147,25 @@ def segment_ok(words: list) -> bool:
     return program in READERS or program in RUNNERS
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"])(\w+)\1\s*$")  # a quoted delimiter at the end of the first line
+
+
+def heredoc_ok(command: str) -> bool:
+    """One command fed by a quoted heredoc and nothing after it, e.g. python - <<'EOF' ... EOF.
+    The quotes make the shell treat the body as plain text; only the first line is a command."""
+    first, *body = command.rstrip("\n").split("\n")
+    match = HEREDOC.search(first)
+    if not match or not body or body[-1].strip() != match.group(2):
+        return False
+    if any(line.strip() == match.group(2) for line in body[:-1]):  # an earlier end: lines after it are commands
+        return False
+    return auto_approved(first[:match.start()])
+
+
 def auto_approved(command: str) -> bool:
     """True when every command in the line, split at ; && || | and the like, is a reader or a runner."""
+    if "\n" in command.rstrip("\n"):  # several lines: only a single heredoc qualifies
+        return heredoc_ok(command)
     # Backticks and $( ) hide more commands inside; a newline starts a new one, which shlex would miss.
     if any(s in command for s in ("`", "$(", "<(", ">(", "\n", "\r")):
         return False
@@ -289,20 +306,32 @@ def print_total() -> None:
 # ---------------------------------------------------------------- the loop
 
 
+last_trim_size = 0  # conversation size right after the last trim
+
+
 def compact(messages: list) -> None:
-    """Once the conversation is big, swap old, large tool outputs for a one-line stub.
-    It only edits messages when there is something new to trim: every edit makes the
-    provider's prompt cache miss from that message on, so trimming a little every call costs more."""
-    if len(json.dumps(messages)) < COMPACT_AT:
+    """Once the conversation is big, swap old, large tool outputs for a one-line stub, oldest first.
+    Every edit makes the provider's prompt cache miss from that message on, so trims are rare and big:
+    each one cuts down to half the limit, and the next waits until the conversation has grown by half
+    the limit again. Trimming a little on every call (what this did at first) cost more than it saved."""
+    global last_trim_size
+    size = len(json.dumps(messages))
+    last_trim_size = min(last_trim_size, size)  # a summary shrank it: measure growth from there
+    if size < max(COMPACT_AT, last_trim_size + COMPACT_AT // 2):
         return
     last_user = max((i for i, m in enumerate(messages) if m["role"] == "user"), default=0)
     current = [i for i, m in enumerate(messages) if m["role"] == "tool" and i > last_user]
     keep = set(current[-KEEP_RECENT:])  # the model may still be working from these
     trimmed = 0
     for i, m in enumerate(messages):
+        if size <= COMPACT_AT // 2:
+            break
         if m["role"] == "tool" and i not in keep and len(m["content"]) > 500:
+            stub = f"[trimmed: {len(m['content']):,} chars of old tool output. Run the tool again if you need it.]"
+            size -= len(m["content"]) - len(stub)
             trimmed += len(m["content"])
-            m["content"] = f"[trimmed: {len(m['content']):,} chars of old tool output. Run the tool again if you need it.]"
+            m["content"] = stub
+    last_trim_size = len(json.dumps(messages))
     if trimmed:
         print(f"  [compacted: trimmed {trimmed:,} chars of old tool output]")
 

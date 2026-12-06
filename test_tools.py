@@ -62,6 +62,7 @@ def test_writes_stay_inside_working_dir_reads_do_not(tmp_path, monkeypatch):
 
 def test_compact_trims_old_big_tool_output(monkeypatch):
     monkeypatch.setattr(agent_local, "COMPACT_AT", 20_000)  # the test sets its own limit
+    monkeypatch.setattr(agent_local, "last_trim_size", 0)
     big = "1\n" * 15_000  # 30,000 chars, like the seq dump
     msgs = [
         {"role": "system", "content": "s"},
@@ -272,3 +273,46 @@ def test_reviewer_human_asks_with_its_reason(monkeypatch):
     assert "git push" in asked[0] and "pushes to a shared remote" in asked[0]
     # The reviewer is told why it exists, what the user asked for, and the command.
     assert "Why you exist" in seen[0] and "ship the fix" in seen[0] and "git push" in seen[0]
+
+
+def test_compact_trims_rarely_and_in_big_steps(monkeypatch):
+    monkeypatch.setattr(agent_local, "COMPACT_AT", 20_000)
+    monkeypatch.setattr(agent_local, "last_trim_size", 0)
+
+    def out(i):
+        return {"role": "tool", "tool_call_id": str(i), "content": "x" * 6_000}
+
+    def trimmed(msgs):
+        return sum(m["content"].startswith("[trimmed") for m in msgs)
+
+    msgs = [{"role": "user", "content": "task"}] + [out(i) for i in range(5)]  # about 30k chars
+    agent_local.compact(msgs)
+    assert trimmed(msgs) == 2  # oldest first; the 3 newest are kept
+
+    msgs.append(out(5))  # over the limit again, and one more output has aged out
+    agent_local.compact(msgs)
+    assert trimmed(msgs) == 2  # but it hasn't grown by half the limit yet: no trim, the cache keeps hitting
+
+    msgs += [out(6), out(7)]  # now it has
+    agent_local.compact(msgs)
+    assert trimmed(msgs) > 2
+
+
+@pytest.mark.parametrize("command", [
+    "python - <<'EOF'\nprint(1)\nEOF",
+    "cd . && python3 - <<\"PY\"\nimport os\nprint(os.getcwd())\nPY\n",
+    "cat > notes.md <<'EOF'\n# notes\n$(not run: the quotes make this plain text)\nEOF",
+])
+def test_a_single_quoted_heredoc_is_auto_approved(command):
+    assert agent_local.auto_approved(command)
+
+
+@pytest.mark.parametrize("command", [
+    "python - <<EOF\n$(rm -rf x)\nEOF",  # unquoted: the shell would run what is inside $( )
+    "python - <<'EOF'\nEOF\nrm -rf x\nEOF",  # ends early: rm would run as a command
+    "rm -rf x <<'EOF'\nhi\nEOF",  # the command itself is not allowed
+    "python - <<'EOF' && rm x\nprint(1)\nEOF",  # something after the heredoc on the first line
+    "echo hi\nrm -rf x",  # just two commands
+])
+def test_other_multiline_commands_are_not(command):
+    assert not agent_local.auto_approved(command)
