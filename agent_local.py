@@ -103,8 +103,28 @@ def inside(path: str) -> str:
     return full
 
 
+HOME = os.path.realpath(os.path.expanduser("~"))
+# Reads may go anywhere except these: keys, tokens, cloud and cluster logins, and work repos. Whatever
+# is read goes into prompts to the model provider, and could be put into a web search.
+SECRET_DIRS = [os.path.join(HOME, d) for d in
+               (".ssh", ".aws", ".config", ".gnupg", ".kube", "Library/Keychains", "Documents/GitHub")]
+SECRET_FILES = {".netrc", ".git-credentials"}
+
+
+def secret(path: str) -> bool:
+    """True for places that may hold keys, tokens or work code. No tool reads them."""
+    full = os.path.realpath(path)  # follows symlinks, so a link can't point the way in
+    name = os.path.basename(full)
+    if any(full == d or full.startswith(d + os.sep) for d in SECRET_DIRS):
+        return True
+    if name in SECRET_FILES or name.endswith((".pem", ".key")):
+        return True
+    return (name == ".env" or name.startswith(".env.")) and name != ".env.example"
+
+
 def read_file(path: str) -> str:
-    # Deliberately unrestricted: reads can go anywhere, without asking. Whatever is read is sent to the model.
+    if secret(path):
+        raise PermissionError(f"{path} may hold keys, tokens or work code, so it can't be read")
     with open(path) as f:
         return f.read()
 
@@ -119,20 +139,25 @@ def files_under(path: str):
         yield path
         return
     for folder, dirs, names in os.walk(path):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS)  # in place: os.walk then skips them
+        # In place, so os.walk skips them; secret folders are never entered.
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not secret(os.path.join(folder, d)))
         for name in sorted(names):
             yield os.path.join(folder, name)
 
 
 def search(pattern: str, path: str) -> str:
-    """Like grep -rn, in plain Python: no shell, so no sandbox or approval. Reads anywhere, like read_file."""
+    """Like grep -rn, in plain Python: no shell, so no sandbox or approval. Same limits as read_file."""
     regex = re.compile(pattern)  # a bad pattern raises, and the model sees the error
     if not os.path.exists(path):
         raise FileNotFoundError(f"{path} does not exist")
+    if secret(path):
+        raise PermissionError(f"{path} may hold keys, tokens or work code, so it can't be searched")
     hits = []
     for count, file in enumerate(files_under(path), 1):
         if count > MAX_FILES:
             return "\n".join(hits + [f"[stopped after {MAX_FILES:,} files: search a smaller folder]"])
+        if secret(file):
+            continue
         try:
             with open(file, "rb") as f:
                 data = f.read(1_000_001)
@@ -244,12 +269,22 @@ def auto_approved(command: str) -> bool:
 
 
 def sandboxed(command: str) -> list:
-    """sandbox-exec argv: no network, writes only in the working folder and temp, never into .git."""
-    root = os.path.realpath(os.getcwd()).replace("\\", "\\\\").replace('"', '\\"')
+    """sandbox-exec argv: no network, writes only in the working folder and temp, never into .git,
+    and no reads of the secret places read_file refuses."""
+    def q(s):  # quote for the profile language
+        return s.replace("\\", "\\\\").replace('"', '\\"')
+    root, home = q(os.path.realpath(os.getcwd())), q(HOME)
+    hidden = " ".join(f'(subpath "{q(d)}")' for d in SECRET_DIRS)
+    hidden += " ".join(f' (literal "{home}/{name}")' for name in sorted(SECRET_FILES))
+    # .env, .pem and .key files under the home folder (system certificates elsewhere stay readable).
+    hidden += f' (regex #"^{home}/(.*/)?\\.env(\\.[^/]*)?$") (regex #"^{home}/.*\\.(pem|key)$")'
     profile = (
         "(version 1)(allow default)(deny network*)(deny file-write*)"
         f'(allow file-write* (subpath "{root}") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/dev"))'
         f'(deny file-write* (subpath "{root}/.git"))'  # later rules win: git history stays the undo button
+        f"(deny file-read* {hidden})"
+        # Later rules win again: templates, and git's own settings so git stays quiet.
+        f'(allow file-read* (regex #"/\\.env\\.example$") (subpath "{home}/.config/git"))'
     )
     return [SANDBOX_EXEC, "-p", profile, "/bin/sh", "-c", command]
 
@@ -313,7 +348,9 @@ def run_bash(command: str) -> str:
         if decision == "auto":
             print("  auto-approved, sandboxed")
         argv = sandboxed(command)
-    p = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    # Commands never see keys or tokens: the agent's own API key would otherwise be one `env` away.
+    env = {k: v for k, v in os.environ.items() if not re.search(r"KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL", k, re.I)}
+    p = subprocess.run(argv, capture_output=True, text=True, timeout=120, env=env)
     return f"exit={p.returncode}\nstdout:\n{p.stdout}\nstderr:\n{p.stderr}"
 
 

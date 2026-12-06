@@ -380,3 +380,54 @@ def test_urls_the_user_typed_can_be_fetched(monkeypatch):
     ])
     assert "https://example.com/guide.html" in agent_local.web_urls  # trailing period removed
     assert "https://evil.example/x" not in agent_local.web_urls  # a summary is the model's words, not yours
+
+
+@pytest.mark.parametrize("path, hidden", [
+    ("~/.ssh/id_ed25519", True),
+    ("~/.config/aha/secrets.env", True),
+    ("~/Documents/GitHub/app/main.py", True),  # work repos
+    ("~/.aws/credentials", True),
+    ("~/.kube/config", True),
+    ("~/.netrc", True),
+    ("project/.env", True),
+    ("project/.env.local", True),
+    ("certs/server.pem", True),
+    ("project/.env.example", False),  # a template, no secrets
+    ("project/app.py", False),
+    ("~/Documents/personal/notes.md", False),
+])
+def test_secret_places(path, hidden):
+    assert agent_local.secret(os.path.expanduser(path)) == hidden
+
+
+def test_reads_and_searches_skip_secrets(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("TOKEN=abc123\n")
+    (tmp_path / ".env.example").write_text("TOKEN=\n")
+    (tmp_path / "app.py").write_text("TOKEN = os.environ['TOKEN']\n")
+    (tmp_path / "link").symlink_to(tmp_path / ".env")
+
+    assert "can't be read" in run("read_file", path=".env")
+    assert "can't be read" in run("read_file", path="link")  # a symlink doesn't get round it
+    assert run("read_file", path=".env.example") == "TOKEN=\n"
+    found = run("search", pattern="TOKEN", path=".")
+    assert "abc123" not in found and "app.py:1" in found and ".env.example:1" in found
+
+
+@needs_sandbox
+def test_sandboxed_commands_see_no_secrets_or_keys(tmp_path, monkeypatch):
+    import shutil
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    monkeypatch.setenv("AGENT_API_KEY", "sk-test-not-a-real-key")
+    probe = os.path.join(agent_local.HOME, f".loopsmith-test-{os.getpid()}")
+    os.makedirs(probe)
+    try:
+        with open(os.path.join(probe, ".env"), "w") as f:
+            f.write("TOKEN=abc123\n")
+        out = run("run_bash", command=f"cat {probe}/.env")  # auto-approved, but the sandbox refuses the read
+        assert "abc123" not in out and "exit=0" not in out
+        out = run("run_bash", command="python3 -c 'import os; print(os.environ.get(\"AGENT_API_KEY\", \"none\"))'")
+        assert "sk-test" not in out and "none" in out  # commands never see the agent's key
+    finally:
+        shutil.rmtree(probe)
