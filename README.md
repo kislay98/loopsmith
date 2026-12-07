@@ -103,5 +103,4 @@ Both models fixed every bug, so on this task the cheaper model wins on cost per 
 | `run.sh` | Launcher: loads `.env`, picks the model and the working folder |
 | `test_tools.py`, `test_web.py` | Tests with fake models |
 | `tasks/cart/` | The model comparison task and its grader |
-| `agent.py` | An earlier version of the loop on the Anthropic SDK, with three tools and none of the later features |
 | `.env.example` | Template for `.env` |
