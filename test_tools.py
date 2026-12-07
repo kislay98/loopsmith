@@ -199,6 +199,36 @@ def test_risky_commands_need_a_human(command):
     assert not agent_local.auto_approved(command)
 
 
+@pytest.mark.parametrize("command", [
+    "pip install requests",
+    "pip3 install -r requirements.txt",
+    "python -m pip install requests",
+    "python3 -m pip install --upgrade pip",
+    "python3.12 -m pip install requests",
+    "python -mpip install requests",
+    "python -I -m pip install requests",
+    "PIP_NO_CACHE_DIR=1 python -m pip install requests",
+    "uv pip install requests",
+    "uv pip install -r requirements.txt",
+    "cd . && python -m pip install requests",
+    "python -m pip install requests; pytest -q",
+])
+def test_package_installs_go_to_the_reviewer(command, monkeypatch):
+    asked = []
+    monkeypatch.setattr(agent_local, "SANDBOX_EXEC", "/bin/sh")  # pretend a sandbox exists
+    monkeypatch.setattr(agent_local, "gate", lambda cmd: asked.append(cmd) or ("redirect", "install it yourself"))
+
+    assert not agent_local.auto_approved(command)  # never runs unasked in the sandbox
+    out = run("run_bash", command=command)
+    assert asked == [command]  # the reviewer saw it, not subprocess.run
+    assert out == "Not run. The reviewer says this needs no approval if done another way: install it yourself"
+
+
+def test_python_without_an_install_still_runs_unasked():
+    assert agent_local.auto_approved("python -m pytest -q")
+    assert agent_local.auto_approved("python -m pip --version")  # reads the version, installs nothing
+
+
 @pytest.mark.skipif(not os.path.exists(agent_local.SANDBOX_EXEC), reason="needs macOS sandbox-exec")
 def test_auto_approved_commands_run_sandboxed(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
@@ -471,3 +501,31 @@ def test_a_bash_call_runs_as_run_bash(tmp_path, monkeypatch):
     monkeypatch.setattr(agent_local, "client", gate_client("HUMAN\nneeds a person"))
     monkeypatch.setattr(agent_local, "input", lambda *_: "n", raising=False)
     assert run("bash", command="git push") == "User declined to run this command."  # and still gated
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ("Verdict: SANDBOX - temp files only", ("sandbox", "temp files only")),
+    ("REDIRECT: skip it, the task doesn't need it", ("redirect", "skip it, the task doesn't need it")),
+    ("**human**\nneeds the network", ("human", "needs the network")),
+    ("Not SANDBOX, this is HUMAN", ("human", "the reviewer was unclear")),  # two verdicts: ask
+])
+def test_gate_reads_the_verdict_anywhere_on_line_one(monkeypatch, answer, expected):
+    monkeypatch.setattr(agent_local, "client", gate_client(answer))
+    assert agent_local.gate("some command") == expected
+
+
+@needs_sandbox
+def test_sandbox_hides_secret_contents_but_not_that_they_exist(tmp_path, monkeypatch):
+    import shutil
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_local, "input", lambda *_: pytest.fail("asked a human"), raising=False)
+    probe = os.path.join(agent_local.HOME, f".loopsmith-test-{os.getpid()}")
+    os.makedirs(probe)
+    try:
+        with open(os.path.join(probe, ".env"), "w") as f:
+            f.write("TOKEN=abc123\n")
+        assert "exit=0" in run("run_bash", command=f"ls -la {probe}")  # listing works: pytest and ls need it
+        out = run("run_bash", command=f"cat {probe}/.env")
+        assert "abc123" not in out and "exit=0" not in out  # the contents stay hidden
+    finally:
+        shutil.rmtree(probe)
